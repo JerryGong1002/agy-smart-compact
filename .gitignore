@@ -1,0 +1,34 @@
+# Local archives, scratch files, exports and handoff capabilities
+.store/
+.exports/
+.test-runs/
+.agents/
+.gemini/
+smart-compact-store/
+smart-compact-exports/
+hf_*/
+STATE_LEDGER*
+*transcript*
+!smart_compact/transcript_parser.py
+*.jsonl
+*.log
+*.db
+*.sqlite*
+.env
+.env.*
+*.key
+*.pem
+# Builds and caches
+dist/
+build/
+cycles-*/
+*.zip
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/

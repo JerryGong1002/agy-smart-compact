@@ -1,0 +1,11 @@
+{
+  "name": "agy-smart-compact",
+  "displayName": "AGY Smart Compact",
+  "version": "0.4.1",
+  "description": "Smart Compact 4.0: automatic in-session continuity, verified handoffs and local evidence recall.",
+  "suggestedPrompts": [
+    "Package a session transcript into a capability-sealed STATE_LEDGER handoff",
+    "Search archived session evidence with episodic_search using the attached STATE_LEDGER",
+    "Retrieve verbatim step text from an archived handoff package with episodic_get_step"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "agy-smart-compact-auto": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python -S -X utf8 ./hooks/auto_compact_hook.py --event SessionStart",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -S -X utf8 ./hooks/auto_compact_hook.py --event PreInvocation",
+        "timeout": 15
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python -S -X utf8 ./hooks/auto_compact_hook.py --event Stop",
+        "timeout": 15
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# Preserve the tested plugin files byte for byte on every checkout.
+smart_compact/** -text
+templates/** -text
