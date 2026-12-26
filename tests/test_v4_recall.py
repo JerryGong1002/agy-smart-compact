@@ -89,6 +89,114 @@ class TestV4Recall(TestCase):
         empty = self.call("episodic_search", compact=True, query="absent")
         self.assertNotIn("lookup", json.loads(empty["content"][0]["text"]))
 
+    def user_record(self, seq, text, **fields):
+        return _make_archived_record(
+            self.hid, seq, text, source="USER_EXPLICIT", step_type="USER_INPUT", **fields
+        )
+
+    def test_user_selection_is_global_across_ranked_results_and_repeated_step_numbers(self):
+        first = self.user_record(0, "intro " * 160 + "部署区域 NORTH", step_index=42,
+                                 branch_state="INHERITED_PREFIX")
+        last = self.user_record(10, "context " * 130 + "部署区域 SOUTH", step_index=42)
+        self.publish([first, *(self.user_record(i, "部署区域") for i in range(1, 10)), last,
+                      self.user_record(11, "部署区域 OLD", branch_state="SUPERSEDED"),
+                      _make_archived_record(self.hid, 12, "部署区域 MODEL")])
+        args = {"query": "部署区域", "limit": 1, "compact": True}
+        normal = self.server.episodic_search(**self.auth, **args)
+        self.assertEqual(normal, self.server.episodic_search(**self.auth, **args, selection="default"))
+        self.assertNotIn("selection", normal)
+        self.assertEqual(normal["next_offset"], 1)
+        self.assertNotIn(normal["results"][0]["record_id"], {first.record_id, last.record_id})
+        for selection, record in (("first_user", first), ("last_user", last)):
+            result = self.call("episodic_search", selection=selection, **args)
+            self.assertFalse(result["isError"])
+            data = json.loads(result["content"][0]["text"])
+            self.assertEqual(data["route"], "fts5_trigram")
+            self.assertEqual(data["selection"], selection)
+            self.assertEqual(data["total_matches"], 11)
+            self.assertFalse(data["has_more"])
+            self.assertIsNone(data["next_offset"])
+            self.assertEqual(len(data["results"]), 1)
+            hit = data["results"][0]
+            self.assertEqual(hit["record_id"], record.record_id)
+            self.assertEqual(hit["source_role"], "USER_EXPLICIT")
+            self.assertEqual(hit["step_index"], 42)
+            original = self.server.episodic_get_step(**self.auth, record_id=hit["record_id"])
+            self.assertEqual(original["content_slice"], record.content)
+        older = self.server.episodic_search(**self.auth, **args, selection="last_user", include_superseded=True)
+        self.assertEqual(older["results"][0]["branch_state"], "SUPERSEDED")
+
+    def test_user_selection_excludes_other_roles_attachments_and_non_input_steps(self):
+        self.publish([
+            _make_archived_record(self.hid, 0, "值", source="MODEL", step_type="USER_INPUT"),
+            _make_archived_record(self.hid, 1, "值", source="USER_EXPLICIT", step_type="SYSTEM_MESSAGE"),
+            self.user_record(2, "空", attachments=[attachment("值")]),
+            self.user_record(3, "值", branch_state="SUPERSEDED"),
+            _make_archived_record(self.hid, 4, "值", source="TOOL", step_type="GENERIC"),
+        ])
+        for option in ("first_user", "last_user"):
+            search = self.server.episodic_search(**self.auth, query="值", selection=option)
+            self.assertEqual(search["route"], "casefold_scan")
+            self.assertEqual(search["total_matches"], 0)
+            self.assertEqual(search["results"], [])
+            self.assertEqual(search["returned_count"], 0)
+            self.assertNotIn("lookup", search)
+
+    def test_user_selection_preserves_case_symbol_and_short_query_rules(self):
+        self.publish([self.user_record(0, "prefix_key Straße"),
+                      self.user_record(1, "KEY 一号"), self.user_record(2, "key 二号")])
+        args = {**self.auth, "selection": "first_user"}
+        self.assertEqual(self.server.episodic_search(**args, query="号")["results"][0]["step_index"], 1)
+        self.assertEqual(self.server.episodic_search(
+            **args, query="key", mode="symbol")["results"][0]["step_index"], 1)
+        self.assertEqual(self.server.episodic_search(
+            **args, query="key", mode="symbol", case_sensitive=True)["results"][0]["step_index"], 2)
+        hit = self.server.episodic_search(**args, query="STRASSE")["results"][0]
+        self.assertEqual(hit["match_chars"], len("Straße"))
+
+    def test_user_selection_checks_authorization_and_schema(self):
+        self.publish([self.user_record(0, "private")])
+        search = next(t for t in TOOL_DEFINITIONS if t["name"] == "episodic_search")
+        field = search["inputSchema"]["properties"]["selection"]
+        self.assertEqual(field["default"], "default")
+        self.assertEqual(field["enum"], ["default", "first_user", "last_user"])
+        for args in ({"selection": False}, {"selection": None}, {"selection": ["first_user"]},
+                     {"selection": "unknown"}, {"selection": "last_user", "include_attachments": True},
+                     {"selection": "first_user", "offset": 1}):
+            failed = self.call("episodic_search", query="private", **args)
+            self.assertEqual(failed["structuredContent"]["error_code"], "INVALID_ARGS")
+            self.assertNotIn("private", failed["content"][0]["text"])
+        denied = self.call("episodic_search", query="private", capability="wrong", selection="last_user")
+        self.assertEqual(denied["structuredContent"]["error_code"], "AUTH_CAPABILITY_MISMATCH")
+        self.assertNotIn("private", denied["content"][0]["text"])
+
+    @patch.object(seal, "MAX_SEALED_RECORDS_BYTES", 4096)
+    def test_user_selection_in_segmented_package_validates_the_tail(self):
+        records = [self.user_record(0, "color blue"), self.user_record(1, "🦉" * 950),
+                   self.user_record(2, "color green"), _make_archived_record(self.hid, 3, "color " * 800)]
+        pkg = self.publish(records)
+        manifest = json.loads((pkg / "manifest.sealed.json").read_bytes())
+        for option, index in (("first_user", 0), ("last_user", 2)):
+            search = self.server.episodic_search(**self.auth, query="color", selection=option)
+            self.assertEqual(search["route"], "stream_scan")
+            self.assertEqual(search["total_matches"], 2)
+            self.assertEqual(search["returned_count"], 1)
+            self.assertEqual(search["results"][0]["step_index"], index)
+
+        def truncated_stream(*_):
+            yield records[0]
+            raise PackageUnsealedError("Interrupted after the first match.")
+
+        with patch("smart_compact.recall_mcp_server.iter_verified_records", truncated_stream):
+            with self.assertRaisesRegex(McpToolError, "PACKAGE_UNSEALED"):
+                self.server.episodic_search(**self.auth, query="color", selection="first_user")
+        with (pkg / manifest["segments"][-1]["name"]).open("r+b") as fh:
+            first = fh.read(1)
+            fh.seek(0)
+            fh.write(bytes([first[0] ^ 1]))
+        with self.assertRaisesRegex(McpToolError, "PACKAGE_UNSEALED"):
+            self.server.episodic_search(**self.auth, query="color", selection="first_user")
+
     def test_scoped_attachment_search_and_exact_unicode_span(self):
         text = "prefix_Straße_ignored 🦉 ß 中文 Straße suffix"
         row = _make_archived_record(

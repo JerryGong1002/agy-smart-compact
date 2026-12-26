@@ -84,6 +84,7 @@ ERR_INVALID_ARGS = "INVALID_ARGS"
 
 ACTIVE_BRANCH_STATES = ("ACTIVE", "INHERITED_PREFIX")
 ALLOWED_SEARCH_MODES = ("substring", "symbol")
+SEARCH_SELECTIONS = ("default", "first_user", "last_user")
 
 UNTRUSTED_OPEN_TAG = "[UNTRUSTED_ARCHIVED_EVIDENCE]"
 UNTRUSTED_CLOSE_TAG = "[/UNTRUSTED_ARCHIVED_EVIDENCE]"
@@ -295,6 +296,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Search verbatim archived steps inside a single capability-sealed handoff package "
             "using Unicode casefold-consistent FTS5 trigram indexing (3+ folded chars) and "
             "exact in-memory SQLite instr scan (1-2 folded chars). "
+            "Use selection=first_user or last_user for the earliest or latest matching user message. "
             "Pass the chosen record_id to episodic_get_step."
         ),
         "inputSchema": {
@@ -320,6 +322,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "enum": ["substring", "symbol"],
                     "default": "substring",
                     "description": "Match mode: 'substring' (default) or identifier-bounded 'symbol'.",
+                },
+                "selection": {
+                    "type": "string",
+                    "enum": list(SEARCH_SELECTIONS),
+                    "default": "default",
+                    "description": (
+                        "Default returns a page. first_user or last_user selects one matching explicit "
+                        "user message in archive sequence order. Use offset=0 and include_attachments=false. "
+                        "total_matches counts eligible messages before selection."
+                    ),
                 },
                 "case_sensitive": {
                     "type": "boolean",
@@ -1076,6 +1088,7 @@ class RecallMcpServer:
         offset: int = 0,
         include_attachments: bool = False,
         compact: bool = False,
+        selection: str = "default",
     ) -> dict[str, Any]:
         """Search archived step records within a capability-authorized package."""
         pkg, is_ephemeral = self._authorize_and_acquire_package(handoff_id, capability)
@@ -1120,6 +1133,13 @@ class RecallMcpServer:
 
             if not isinstance(include_attachments, bool) or not isinstance(compact, bool):
                 raise McpToolError(ERR_INVALID_ARGS, "include_attachments and compact must be booleans.")
+            if not isinstance(selection, str) or selection not in SEARCH_SELECTIONS:
+                raise McpToolError(ERR_INVALID_ARGS, f"selection must be one of {SEARCH_SELECTIONS}.")
+            select_user = selection != "default"
+            if select_user and (offset or include_attachments):
+                raise McpToolError(
+                    ERR_INVALID_ARGS, "first_user and last_user require offset=0 and include_attachments=false."
+                )
 
             if isinstance(pkg, _StreamPackage):
                 route = "stream_scan"
@@ -1132,8 +1152,11 @@ class RecallMcpServer:
             # Exhaust the stream even for a short page: aggregate digests and counts must pass.
             total_matches = 0
             results: list[dict[str, Any]] = []
+            best_seq: Optional[int] = None
             for rec, score in self._search_candidates(pkg, route, query, q_fold, case_sensitive):
                 if not include_superseded and rec.branch_state not in ACTIVE_BRANCH_STATES:
+                    continue
+                if select_user and (rec.source != "USER_EXPLICIT" or rec.step_type != "USER_INPUT"):
                     continue
                 for idx, target, text in self._search_targets(rec, include_attachments):
                     start, end = _find_original_match_span(
@@ -1142,7 +1165,16 @@ class RecallMcpServer:
                     if end <= start:
                         continue
                     total_matches += 1
-                    if total_matches <= offset or len(results) >= limit:
+                    if select_user:
+                        # Rewinds can repeat step numbers. FTS traversal follows relevance,
+                        # so keep the best sequence across the entire verified package.
+                        if best_seq is not None and (
+                            rec.seq_no >= best_seq if selection == "first_user" else rec.seq_no <= best_seq
+                        ):
+                            continue
+                        best_seq = rec.seq_no
+                        results.clear()
+                    elif total_matches <= offset or len(results) >= limit:
                         continue
                     role = _source_role_for(rec.source, is_attachment=idx is not None)
                     snippet = _extract_snippet(text, start, end, 72 if compact else SNIPPET_RADIUS_CHARS)
@@ -1168,7 +1200,7 @@ class RecallMcpServer:
                         })
                     results.append(hit)
 
-            next_offset = (offset + limit) if (offset + limit < total_matches) else None
+            next_offset = offset + limit if not select_user and offset + limit < total_matches else None
             payload = {
                 "ok": True,
                 "handoff_id": handoff_id,
@@ -1179,6 +1211,8 @@ class RecallMcpServer:
                 "next_offset": next_offset,
                 "results": results,
             }
+            if select_user:
+                payload["selection"] = selection
             if compact and results:
                 # Step numbers may repeat after a rewind. Keep one hint per
                 # response, outside the untrusted excerpts, even on older hosts.
@@ -1353,6 +1387,7 @@ class RecallMcpServer:
                     "capability",
                     "query",
                     "mode",
+                    "selection",
                     "case_sensitive",
                     "include_superseded",
                     "include_attachments",
@@ -1377,6 +1412,7 @@ class RecallMcpServer:
                     capability=arguments["capability"],
                     query=arguments["query"],
                     mode=arguments.get("mode", "substring"),
+                    selection=arguments.get("selection", "default"),
                     case_sensitive=arguments.get("case_sensitive", False),
                     include_superseded=arguments.get("include_superseded", False),
                     include_attachments=arguments.get("include_attachments", False),

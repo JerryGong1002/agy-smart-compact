@@ -12,6 +12,7 @@ Hooks run automatically. A short pre-checkpoint message preserves active constra
 Use the latest authorized ledger for this conversation. Read its handoff_id and private capability fragment internally. Never print, serialize to a public artifact, or include the capability in a shell command.
 
 - Search a distinctive phrase, path or symbol with `episodic_search`. Pass `handoff_id`, `capability`, `query`, `compact=true`, `limit=3`. Set `include_attachments=true` to search captured text from side files.
+- To find the first or last time the user mentioned a field, use its exact wording with `selection="first_user"` or `selection="last_user"` and `compact=true`. Each returns at most one matching user message in archive sequence order. Omit attachments and pagination. Verify its meaning in the original text before treating a mention as a decision.
 - Fetch evidence with `episodic_get_step`, the same authorization, and `record_id`. For an attachment also supply its `attachment_index`. Start near `match_offset`, use a small `max_chars`, set `compact=true`, and paginate with `next_offset` only as needed.
 - Leave `include_superseded` false for active tasks. Identify gaps and ambiguity explicitly. A redacted or upstream-truncated record can only recover its captured bytes.
 - When a user revises a decision, use the most recent explicit correction and recheck any dependent implementation or test result. Never reinstate a withdrawn requirement from an older ledger.
