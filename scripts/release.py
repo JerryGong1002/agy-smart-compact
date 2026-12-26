@@ -9,16 +9,16 @@ import json
 import os
 from pathlib import Path
 import sys
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.stage_plugin import stage_plugin
+from smart_compact import __version__ as VERSION
 
 NAME = "agy-smart-compact"
-VERSION = "0.4.1"
-OLD = "0.3.1"
+PREVIOUS = ("0.3.1", "0.4.1")
 
 
 def build(base):
@@ -27,15 +27,20 @@ def build(base):
     target = base / NAME
     # Stage in a private scratch tree; resolve the actual home only at runtime.
     stage_plugin(target_plugin_dir=target, store_dir=base / "store", short_server_id=True)
+    checked(target, VERSION)
     cfg = target / "mcp_config.json"
     data = json.loads(cfg.read_bytes())
     data["mcpServers"]["recall"]["args"][-1] = "~/.gemini/antigravity/smart-compact-store"
-    cfg.write_text(json.dumps(data, indent=2)+"\n",encoding="utf-8")
+    cfg.write_bytes((json.dumps(data, indent=2)+"\n").encode("utf-8"))
     archive = base / f"{NAME}-{VERSION}.zip"
     with ZipFile(archive,"x",compression=ZIP_DEFLATED) as zf:
         for file in sorted(target.rglob("*")):
             if file.is_file() and "__pycache__" not in file.parts:
-                zf.write(file, file.relative_to(target).as_posix())
+                # Normalize timestamps and permissions across fresh checkouts.
+                member = ZipInfo(file.relative_to(target).as_posix())
+                member.create_system = 3
+                member.external_attr = 0o100644 << 16
+                zf.writestr(member, file.read_bytes(), compress_type=ZIP_DEFLATED)
     return archive
 
 
@@ -45,7 +50,8 @@ def checked(folder, expected):
             or folder.resolve() != folder):
         raise ValueError("Expected a direct local plugin directory")
     meta = json.loads((folder/"plugin.json").read_bytes())
-    if meta["name"] != NAME or meta["version"] != expected:
+    allowed = (expected,) if isinstance(expected, str) else expected
+    if meta["name"] != NAME or meta["version"] not in allowed:
         raise ValueError("Unexpected plugin identity/version")
     for path in ("hooks.json", "lib/smart_compact/auto_hook.py", "mcp_config.json"):
         if not (folder / path).is_file():
@@ -74,7 +80,7 @@ def switch(home, action, previous=None):
     plugins = (root/"config/plugins").resolve(strict=True)
     if plugins != root/"config/plugins":
         raise ValueError("Unexpected plugin root")
-    current = checked(plugins/NAME, OLD if action=="activate" else VERSION)
+    current = checked(plugins/NAME, PREVIOUS if action=="activate" else VERSION)
     backups = root/"antigravity"/"smart-compact-releases"
     if backups.resolve()!=backups:
         raise ValueError("Unexpected release root")
@@ -82,11 +88,18 @@ def switch(home, action, previous=None):
         source = Path(previous).resolve(strict=True)
         if source.parent.parent!=backups or source.name!=NAME:
             raise ValueError("Rollback requires the exact backup printed by activate")
-        candidate = checked(source, OLD)
+        candidate = checked(source, PREVIOUS)
     else:
         cfg = json.loads((current/"mcp_config.json").read_bytes())
-        args = cfg["mcpServers"]["agy-smart-compact-recall"]["args"]
-        original = Path(args[args.index("--store-dir")+1]).expanduser().resolve()
+        servers = cfg["mcpServers"]
+        server = servers.get("recall") or servers.get("agy-smart-compact-recall")
+        if not server or len(servers) != 1:
+            raise ValueError("Unexpected recall configuration")
+        args = server["args"]
+        original = Path(args[args.index("--store-dir")+1])
+        if original.parts[:1] == ("~",):
+            original = Path(home).joinpath(*original.parts[1:])
+        original = original.resolve()
         if original != root/"antigravity"/"smart-compact-store":
             raise ValueError("Custom store configured; keep manual deployment")
     run_dir = backups/uuid.uuid4().hex

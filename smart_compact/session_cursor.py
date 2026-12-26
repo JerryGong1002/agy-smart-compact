@@ -133,6 +133,41 @@ def _usage(row):
     return sum(values) if values else None
 
 
+def migrate_full_cursor(compact: Path, full: Path, state: dict) -> bool:
+    """Preserve delivery state when switching an existing full-file cursor.
+
+    Reuse the old checkpoint and pending marker only for a byte-verified
+    prefix with a one-to-one matching compact row at every position. Any
+    rotation, lag, reordering or ambiguity falls back to the normal rescan.
+    """
+    if not state.get("file") or not state.get("lines"):
+        return False
+    try:
+        with full.open("rb") as original, compact.open("rb") as target:
+            st = os.fstat(original.fileno())
+            if state["file"] != [st.st_dev, st.st_ino, key(str(full.resolve()))]:
+                return False
+            from .transcript_parser import _records_compatible
+            old, new = hashlib.sha256(), hashlib.sha256()
+            for _ in range(state["lines"]):
+                left, right = target.readline(), original.readline()
+                if not left.endswith(b"\n") or not right.endswith(b"\n"):
+                    return False
+                a, b = json.loads(left), json.loads(right)
+                if not isinstance(a, dict) or not isinstance(b, dict) or not _records_compatible(a, b)[0]:
+                    return False
+                old.update(right)
+                new.update(left)
+            if original.tell() != state.get("offset") or old.hexdigest() != state.get("prefix"):
+                return False
+            st = os.fstat(target.fileno())
+            identity = [st.st_dev, st.st_ino, key(str(compact.resolve()))]
+            state.update(file=identity, prefix=new.hexdigest(), offset=target.tell())
+            return True
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
+
+
 def scan(path: Path, state: dict):
     """Verify the prior prefix before decoding only complete appended lines."""
     with path.open("rb") as src:
@@ -176,7 +211,7 @@ def scan(path: Path, state: dict):
             if step <= state.get("last_step", -1):
                 # The slow parser will reconstruct inherited and superseded rows.
                 state["epoch"] += 1
-                for k in ("snapshot","prepared","updated","checked","stop","usage","jump","pending"):
+                for k in ("snapshot","prepared","prepared_lines","prepared_through","updated","checked","stop","usage","jump","pending"):
                     state.pop(k, None)
                 if step <= state.get("checkpoint_step", -1):
                     state.pop("checkpoint", None)
@@ -184,7 +219,7 @@ def scan(path: Path, state: dict):
                     state["cycle"] = "rewind_" + str(state["lines"])
             state["last_step"] = step
         if kind == "CHECKPOINT":
-            for k in ("usage", "jump", "prepared", "updated", "checked", "pending", "stop"):
+            for k in ("usage", "jump", "prepared", "prepared_lines", "prepared_through", "updated", "checked", "pending", "stop"):
                 state.pop(k, None)
             state["cycle"] = key(str(state["lines"]) + "|" + hashlib.sha256(raw).hexdigest())
             state["checkpoint"] = state["lines"]

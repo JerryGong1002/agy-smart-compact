@@ -138,6 +138,8 @@ def estimate_tokens_v1(text: str) -> int:
     """Deterministic conservative token estimator over Unicode code points."""
     if not text:
         return 0
+    if text.isascii():
+        return math.ceil((len(text) / 3.0) * 1.15)
     cjk_count = 0
     other_count = 0
     for ch in text:
@@ -154,6 +156,8 @@ def tokenize_v1(text: str) -> set[str]:
         return set()
     folded = text.casefold()
     tokens: set[str] = set(_ASCII_TOKEN_RE.findall(folded))
+    if folded.isascii():
+        return tokens
     for ch in folded:
         if _is_cjk_ideograph(ord(ch)):
             tokens.add(ch)

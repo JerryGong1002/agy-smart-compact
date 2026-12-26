@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sys
 import time
-from typing import Any, Optional, Sequence
+from collections.abc import Sequence
 
 from .paths import DEFAULT_EXPORT_DIR, DEFAULT_STORE_DIR, _is_global_config_path
 from . import lifecycle
@@ -17,6 +17,41 @@ from .session_cursor import key, log_event, journal
 
 DEFAULT_TTL_SECONDS = 1800  # 30 minutes
 _SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_DIRECTIVE = re.compile(
+    r"^\s*\[SC:(handoff|resume) ([A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
+    r"(?:/[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?)\](?=\s|$)"
+)
+
+
+def _top_level(payload):
+    return payload.get("rootConversationId") in (None, "", payload.get("conversationId"))
+
+
+def _directive(payload, action):
+    """A top-level user request must start with a literal handoff directive."""
+    if not _top_level(payload):
+        return ""
+    value = payload.get("lastUserInput")
+    match = _DIRECTIVE.match(value) if isinstance(value, str) else None
+    return match[2] if match and match[1] == action else ""
+
+
+def _local_path(item: object) -> Path | None:
+    """Decode local file URIs without losing POSIX roots or Windows drives."""
+    if not isinstance(item, str) or not item.strip():
+        return None
+    raw = item.strip()
+    if raw.lower().startswith("file://"):
+        from urllib.parse import unquote, urlsplit
+        parts = urlsplit(raw)
+        if parts.netloc.lower() not in ("", "localhost") or parts.query or parts.fragment:
+            return None
+        raw = unquote(parts.path)
+        if os.name == "nt" and re.match(r"^/[a-zA-Z]:/", raw):
+            raw = raw[1:]
+    if not raw or "\x00" in raw:
+        return None
+    return Path(raw).expanduser()
 
 
 def __getattr__(name):
@@ -31,23 +66,19 @@ def _sanitize_key(raw: str) -> str:
     return cleaned[:96] or "unknown"
 
 
-def _normalize_workspace_key(workspace_paths: Any) -> Optional[str]:
+def _normalize_workspace_key(workspace_paths: object) -> str | None:
     """Produce a deterministic hash key for non-empty `workspacePaths`, or None if empty."""
     if not isinstance(workspace_paths, list) or not workspace_paths:
         return None
     normed: list[str] = []
     for item in workspace_paths:
-        if not isinstance(item, str) or not item.strip():
-            continue
-        raw = item.strip()
-        if raw.lower().startswith("file:///"):
-            raw = raw[8:]
-        elif raw.lower().startswith("file://"):
-            raw = raw[7:]
+        path = _local_path(item)
+        if path is None:
+            return None
         try:
-            resolved = os.path.normcase(str(Path(raw).resolve()))
+            resolved = os.path.normcase(str(path.resolve()))
         except OSError:
-            resolved = os.path.normcase(raw)
+            return None
         normed.append(resolved)
     if not normed:
         return None
@@ -56,34 +87,28 @@ def _normalize_workspace_key(workspace_paths: Any) -> Optional[str]:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:24]
 
 
-def _extract_first_workspace_path(workspace_paths: Any) -> Optional[Path]:
+def _extract_first_workspace_path(workspace_paths: object) -> Path | None:
     if not isinstance(workspace_paths, list) or not workspace_paths:
         return None
     for item in workspace_paths:
-        if isinstance(item, str) and item.strip():
-            raw = item.strip()
-            if raw.lower().startswith("file:///"):
-                raw = raw[8:]
-            elif raw.lower().startswith("file://"):
-                raw = raw[7:]
-            p = Path(raw)
-            if p.is_dir():
-                return p
+        path = _local_path(item)
+        if path is not None and path.is_dir():
+            return path
     return None
 
 
 def _resolve_transcript_paths(
-    transcript_path_raw: Any, conversation_id: Any
-) -> tuple[Optional[Path], Optional[Path]]:
+    transcript_path_raw: object, conversation_id: object
+) -> tuple[Path | None, Path | None]:
     """Locate `transcript.jsonl` and optional sibling `transcript_full.jsonl`."""
     candidates: list[Path] = []
-    if isinstance(transcript_path_raw, str) and transcript_path_raw.strip():
-        raw = os.path.expanduser(transcript_path_raw.strip())
-        if raw.lower().startswith("file:///"):
-            raw = raw[8:]
-        elif raw.lower().startswith("file://"):
-            raw = raw[7:]
-        candidates.append(Path(raw))
+    path = _local_path(transcript_path_raw)
+    if path is not None:
+        # agy may supply the full transcript to every hook. Scan the small
+        # stream and pair the full one only at preparation / archive time.
+        if path.name == "transcript_full.jsonl":
+            candidates.append(path.with_name("transcript.jsonl"))
+        candidates.append(path)
 
     if isinstance(conversation_id, str) and conversation_id.strip():
         cid = _sanitize_key(conversation_id.strip())
@@ -103,7 +128,9 @@ def _resolve_transcript_paths(
         try:
             if cand.is_file():
                 sibling_full = cand.with_name("transcript_full.jsonl")
-                return cand, (sibling_full if sibling_full.is_file() else None)
+                if sibling_full.is_file() and not cand.samefile(sibling_full):
+                    return cand, sibling_full
+                return cand, None
         except OSError:
             continue
     return None, None
@@ -137,7 +164,7 @@ def _marker_exists(store_dir: Path, marker_name: str) -> bool:
     return (_markers_dir(store_dir) / safe_name).is_dir()
 
 
-def _append_jsonl_event(log_path: Path, event_obj: dict[str, Any]) -> None:
+def _append_jsonl_event(log_path: Path, event_obj: dict[str, object]) -> None:
     """Append a single UTF-8 JSON line to `log_path` using binary append mode (`ab`) + `fsync`."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     line = (
@@ -153,9 +180,9 @@ def _append_jsonl_event(log_path: Path, event_obj: dict[str, Any]) -> None:
 def _register_workspace_handoff(
     *,
     store_dir: Path,
-    handoff_summary: dict[str, Any],
+    handoff_summary: dict[str, object],
     source_conversation_id: str,
-    workspace_key: Optional[str],
+    workspace_key: str | None,
     trigger_reason: str,
 ) -> None:
     record = {
@@ -172,30 +199,32 @@ def _register_workspace_handoff(
 
 
 def handle_pre_invocation(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     store_dir: Path,
     export_dir: Path,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     return lifecycle.handle(payload, store_dir, export_dir)
 
 
-def handle_stop(payload: dict[str, Any], *, store_dir: Path, export_dir: Path) -> dict[str, Any]:
+def handle_stop(payload: dict[str, object], *, store_dir: Path, export_dir: Path) -> dict[str, object]:
     return lifecycle.handle(payload, store_dir, export_dir, stop=True)
 
 
 def handle_session_start(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
     store_dir: Path,
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
     export_dir: Path = DEFAULT_EXPORT_DIR,
-    now_ts: Optional[float] = None,
-) -> dict[str, Any]:
-    """Handle `SessionStart`: auto-inject latest unclaimed workspace handoff within TTL."""
+    now_ts: float | None = None,
+) -> dict[str, object]:
+    """Only a directed, top-level request may claim a different conversation."""
     conv_id = str(payload.get("conversationId") or "").strip()
-    if not conv_id:
+    target = _directive(payload, "resume")
+    if not conv_id or not target or target == conv_id:
         return {}
+    route = key(target) if "/" in target else None
     ws_key = _normalize_workspace_key(payload.get("workspacePaths"))
     if ws_key is None:
         # Empty workspacePaths: never auto-inject across unscoped conversations
@@ -215,7 +244,7 @@ def handle_session_start(
         return {}
 
     current_time = time.time() if now_ts is None else float(now_ts)
-    candidates: list[dict[str, Any]] = []
+    candidates: dict[str, dict[str, object]] = {}
     for raw_line in raw_bytes[: last_lf + 1].split(b"\n")[:-1]:
         stripped = raw_line.strip()
         if not stripped:
@@ -228,21 +257,30 @@ def handle_session_start(
             continue
         if item.get("workspace_key") != ws_key:
             continue
-        if item.get("source_conversation_id") == conv_id:
+        src = item.get("source_conversation_id")
+        if not isinstance(src, str) or not src or src == conv_id:
+            continue
+        if not route and src != target:
+            continue
+        if item.get("trigger_reason") not in ("in_session_checkpoint", "stop_deferred"):
             continue
         created_ts = item.get("created_ts")
         if not isinstance(created_ts, (int, float)):
             continue
         if not 0 <= current_time - float(created_ts) <= ttl_seconds:
             continue
-        candidates.append(item)
+        if src not in candidates or candidates[src]["created_ts"] <= created_ts:
+            candidates[src] = item
 
     # Use the newest snapshot only. Older versions of the same conversation
     # must not leak into further parallel windows after the latest was claimed.
-    if not candidates:
+    matches = [entry for entry in candidates.values() if not route or entry.get("route") == route]
+    # With duplicate task/role names even the newest source may be the wrong
+    # window. A caller can resolve a collision with the exact conversation ID.
+    if len(matches) != 1:
         return {}
-    cand = max(candidates, key=lambda it: it["created_ts"])
-    src = str(cand.get("source_conversation_id") or "")
+    cand = matches[0]
+    src = cand["source_conversation_id"]
     paths = payload.get("workspacePaths")
     deferred = cand.get("trigger_reason") == "stop_deferred"
     identity = key(ws_key + "|" + src + "|" + str(cand.get("prefix"))) if deferred else str(cand.get("handoff_id") or "")
@@ -257,10 +295,13 @@ def handle_session_start(
                 cand = lifecycle.materialize(cand, store_dir, export_dir, paths)
             hid = cand["handoff_id"]
             doc, mf, _ = lifecycle.verified_export(store_dir, Path(cand["export_path"]), hid, records=True, handoff=True)
-            origin = mf["source_metadata"].get("workspace_root")
-            if origin and os.path.normcase(str(Path(origin).resolve())) not in {
-                os.path.normcase(str(Path(p).resolve())) for p in paths if isinstance(p,str)
-            } and _normalize_workspace_key([origin]) != ws_key:
+            meta = mf["source_metadata"]
+            origin = meta.get("workspace_root")
+            if not origin or _normalize_workspace_key([origin]) not in {
+                _normalize_workspace_key([p]) for p in paths
+            }:
+                return {}
+            if Path(meta["compact_path"]).parents[2].name != src:
                 return {}
         except Exception as exc:
             log_event(store_dir, conv_id, "handoff_failed",error=type(exc).__name__)
@@ -274,13 +315,13 @@ def handle_session_start(
 
 
 def dispatch_hook_event(
-    payload: dict[str, Any],
+    payload: dict[str, object],
     *,
-    event_override: Optional[str] = None,
+    event_override: str | None = None,
     store_dir: Path = DEFAULT_STORE_DIR,
     export_dir: Path = DEFAULT_EXPORT_DIR,
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Route a decoded hook JSON payload to the matching lifecycle handler."""
     if _is_global_config_path(Path(store_dir)) or _is_global_config_path(Path(export_dir)):
         raise ValueError("Refusing to store private history under plugin configuration")
@@ -331,7 +372,7 @@ def build_parser():
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
         if callable(reconf):

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>Smart Compact</title>
+  <rect width="64" height="64" rx="15" fill="#10223D"/>
+  <g stroke-linecap="round" stroke-linejoin="round" stroke-width="4.5" fill="none">
+    <path d="m12 42 20 11 20-11" stroke="#51A7FF"/>
+    <path d="m12 32 20 11 20-11" stroke="#54DDC5"/>
+    <path d="m12 22 20-11 20 11-20 11Z" stroke="#E7FEF9" fill="#E7FEF9"/>
+    <path d="m25 21 6 3 9-5" stroke="#10223D" stroke-width="3.5"/>
+  </g>
+</svg>

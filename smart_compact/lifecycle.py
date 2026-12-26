@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 from pathlib import Path
 import re
 import time
 
-from .session_cursor import journal, key, log_event, scan
+from .session_cursor import journal, key, log_event, migrate_full_cursor, scan
 
 
 def message(text):
@@ -47,7 +46,9 @@ def _records(compact, full, store, export, state, hid, *, seal):
     from .transcript_parser import parse_session_logs
     base = state.get("snapshot")
     previous = None
-    if base:
+    # Preparing a few lines needs no historical archive or side-file I/O.
+    # Only a full checkpoint benefits from reusing previously scrubbed records.
+    if seal and base:
         try:
             _, mf, prefix = verified_export(store, export / f"STATE_LEDGER_{base}.md", base, records=True)
             meta = mf["source_metadata"]
@@ -57,13 +58,13 @@ def _records(compact, full, store, export, state, hid, *, seal):
             # Cache is only an optimization. Rebuild from the source on any doubt.
             previous = None
     records = parse_session_logs(compact, full, handoff_id=hid, capture_attachments=seal,
-                                 verified_prefix=previous)
-    if not records:
+                                 verified_prefix=previous, preparation_only=not seal)
+    if seal and not records:
         raise ValueError("No complete transcript records")
     return records
 
 
-def _checkpoint(compact, full, store, export, state, cid, paths, persist):
+def _checkpoint(compact, full, store, export, state, cid, paths, persist, *, allow_handoff):
     from . import auto_hook as hooks
     from .cli import _build_source_metadata, _seal_verify_and_export
     from .continuity import recovery_state
@@ -104,9 +105,10 @@ def _checkpoint(compact, full, store, export, state, cid, paths, persist):
     pkg = _seal_verify_and_export(store_dir=store, export_dir=export, handoff_id=hid,
         capability=cap, capability_sha256=digest, records=records, ledger_template_md=tpl,
         source_metadata=meta, register_workspace=False)
-    hooks._register_workspace_handoff(store_dir=store, handoff_summary=pkg,
-        source_conversation_id=cid, workspace_key=hooks._normalize_workspace_key(paths),
-        trigger_reason="in_session_checkpoint")
+    if allow_handoff:
+        hooks._register_workspace_handoff(store_dir=store, handoff_summary=pkg,
+            source_conversation_id=cid, workspace_key=hooks._normalize_workspace_key(paths),
+            trigger_reason="in_session_checkpoint")
     state.update(snapshot=hid, archived_cycle=state["cycle"])
     persist()
     log_event(store, cid, "archived", marker=marker, size=pkg["estimated_tokens"],
@@ -115,39 +117,71 @@ def _checkpoint(compact, full, store, export, state, cid, paths, persist):
 
 
 def _prepare(compact, full, store, export, state, cid, update):
-    from .continuity import prepared_state
+    from .continuity import prepared_state, preparation_update
     from .trajectory_compressor import estimate_tokens_v1, _clip_to_token_budget
     from .models import redact_secrets
 
     records = _records(compact, full, store, export, state, "preview", seal=False)
     prefix = "[AGY_SMART_COMPACT_V4:" + "0"*20 + "]\n历史状态，当前指令优先。"
     cap = 300 if update else 400
-    # Compute the same canonical digest at both tiers. A budget change is not
-    # a semantic change; new message IDs must not cause duplicate injection.
-    body, _ = redact_secrets(prepared_state(records, budget=400-estimate_tokens_v1(prefix)-2))
+    # Compute the same first page at both tiers. Compare normalized lines
+    # so moving a fact to a newer message does not trigger another injection.
+    budget = 400 - estimate_tokens_v1(prefix) - 2
+    through = records[-1].seq_no if records else -1
+    if update:
+        body, late, overflow = preparation_update(records, budget, state.get("prepared_through", through))
+    else:
+        body = prepared_state(records, budget=budget)
+        state["prepared_through"] = through
+    body, _ = redact_secrets(body)
     digest = key(body.strip())
     def signature(line):
         return key(re.sub(r" s[0-9]+\]", "]", line.replace("[当前", "[", 1)))
     lines = body.splitlines()
     if not update:
         state["prepared_lines"] = [signature(line) for line in lines[1:]]
-    if not body.strip() or state.get("prepared") == digest:
+    if not body.strip() or (not update and state.get("prepared") == digest):
         return "", "", digest
     if update:
-        known = set(state.get("prepared_lines",[]))
-        changes = [line for line in lines[1:] if signature(line) not in known]
-        if not changes:
-            return "", "", digest
-        body = "\n".join([lines[0], *changes])
+        from itertools import chain
+        known = set(state.get("prepared_lines", []))
+        # Look beyond the initial 400-token view. A newly completed task
+        # can otherwise disappear behind a long list of earlier constraints.
+        # Only use spare room for omitted facts when there is a real change.
+        accepted = [lines[0]]
+        remaining = cap - estimate_tokens_v1(prefix + "\n" + lines[0])
+        for candidates in (chain(late, lines[1:]), overflow):
+            for line in candidates:
+                if remaining < 8:
+                    break
+                sig = signature(line)
+                if (sig in known or line.endswith("…") or
+                        re.match(r"^\[(?:当前)?用户 s\d+\] (?:本轮|这一轮|本次|this turn\b)", line, re.I)):
+                    continue
+                cost = estimate_tokens_v1("\n" + line)
+                if cost <= remaining:
+                    accepted.append(line)
+                    known.add(sig)
+                    remaining -= cost
+            if len(accepted) == 1:
+                return "", "", digest
+        body, _ = redact_secrets("\n".join(accepted))
+        digest = key("update/" + body)
     marker = key(cid + "/" + state["cycle"] + "/" + digest)
     text = prefix.replace("0"*20, marker) + "\n" + body
     return _clip_to_token_budget(text, cap), marker, digest
 
 
-def _defer_stop(store, state, cid, paths, compact, full, reason):
+def _defer_stop(store, state, cid, paths, compact, full, payload):
     """Record a read-only source reference. Materialize only if another session claims it."""
     from . import auto_hook as hooks
-    if state.get("usage", 0) < 80000 and reason != "MAX_TOKEN_BUDGET_EXCEEDED":
+    route = hooks._directive(payload, "handoff")
+    if "/" not in route:
+        route = ""
+    if not hooks._top_level(payload):
+        return
+    if (not route and state.get("usage", 0) < 80000
+            and payload.get("terminationReason") != "MAX_TOKEN_BUDGET_EXCEEDED"):
         return
     ws = hooks._normalize_workspace_key(paths)
     if not ws or state.get("stop") == state["prefix"]:
@@ -156,8 +190,22 @@ def _defer_stop(store, state, cid, paths, compact, full, reason):
                  trigger_reason="stop_deferred", path=str(compact.resolve()),
                  offset=state["offset"], prefix=state["prefix"],
                  full=str(full.resolve()) if full else None)
+    if route:
+        entry["route"] = key(route)
+    if full:
+        # The compact stream may omit megabytes of text. Pin the corresponding
+        # full stream as well so a delayed handoff cannot read a newer version.
+        entry["full_prefix"] = _file_digest(full)
     hooks._append_jsonl_event(hooks._events_dir(store)/"workspace_handoffs.jsonl",entry)
     state["stop"] = state["prefix"]
+
+
+def _file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def materialize(cand, store, export, paths):
@@ -166,7 +214,7 @@ def materialize(cand, store, export, paths):
     from .cli import run_package
     source = Path(cand["path"])
     cid = cand["source_conversation_id"]
-    if source.name != "transcript.jsonl" or source.parent.name != "logs":
+    if source.name not in ("transcript.jsonl", "transcript_full.jsonl") or source.parent.name != "logs":
         raise ValueError("Invalid deferred source")
     if source.parent.parent.name != ".system_generated" or source.parents[2].name != cid:
         raise ValueError("Wrong deferred origin")
@@ -177,15 +225,22 @@ def materialize(cand, store, export, paths):
     source, full = hooks._resolve_transcript_paths(str(source), cid)
     if not source or str(source.resolve()) != cand["path"]:
         raise ValueError("Stale source")
-    with source.open("rb") as f:
-        if f.seek(0, os.SEEK_END) != cand["offset"]:
-            raise ValueError("Deferred snapshot no longer current")
-        f.seek(0)
-        if hashlib.sha256(f.read()).hexdigest() != cand["prefix"]:
+    if (full and (full.resolve() != source.with_name("transcript_full.jsonl")
+                  or str(full.resolve()) != cand.get("full"))) or (not full and cand.get("full")):
+        raise ValueError("Deferred full transcript changed")
+
+    def verify_source():
+        if source.stat().st_size != cand["offset"] or _file_digest(source) != cand["prefix"]:
             raise ValueError("Deferred source changed")
-    return run_package(compact_path=source, full_path=full, store_dir=store,
-                       export_dir=export, workspace_root=hooks._extract_first_workspace_path(paths),
-                       register_workspace=False)
+        if full and _file_digest(full) != cand.get("full_prefix"):
+            raise ValueError("Deferred full transcript changed")
+
+    verify_source()
+    summary = run_package(compact_path=source, full_path=full, store_dir=store,
+                          export_dir=export, workspace_root=hooks._extract_first_workspace_path(paths),
+                          register_workspace=False)
+    verify_source()
+    return summary
 
 
 def handle(payload, store, export, *, stop=False):
@@ -203,6 +258,8 @@ def handle(payload, store, export, *, stop=False):
             return {}
         original = state.copy()
         try:
+            if full and state.get("file") and state["file"][-1] == key(str(full.resolve())):
+                migrate_full_cursor(compact, full, state)
             receipts = scan(compact, state)
             hid = state.get("snapshot")
             if hid and "model:" + hid in receipts and not state.get("recall_seen"):
@@ -230,7 +287,7 @@ def handle(payload, store, export, *, stop=False):
             if not state.get("lines"):
                 return {}
             if stop:
-                _defer_stop(store, state, cid, paths, compact, full, payload.get("terminationReason"))
+                _defer_stop(store, state, cid, paths, compact, full, payload)
                 return {}
             usage = state.get("usage",0)
             first = "prepared" not in state
@@ -240,7 +297,8 @@ def handle(payload, store, export, *, stop=False):
                       and state.get("checked") != state.get("revision",0))
             if state.get("checkpoint",0)>1 and state.get("sent_cycle") != state["cycle"]:
                 phase = "recovery"
-                body, marker = _checkpoint(compact,full,store,export,state,cid,paths,persist)
+                body, marker = _checkpoint(compact, full, store, export, state, cid, paths, persist,
+                                           allow_handoff=hooks._top_level(payload))
                 if not body:
                     return {}
                 state["sent_cycle"] = state["cycle"]
@@ -262,7 +320,7 @@ def handle(payload, store, export, *, stop=False):
                       elapsed_ms=round(1000*(time.perf_counter()-started),2))
             return message(body)
         except Exception as exc:
-            for name in ("sent_cycle","prepared","updated","checked","pending"):
+            for name in ("sent_cycle","prepared","prepared_lines","prepared_through","updated","checked","pending"):
                 if name in original:
                     state[name] = original[name]
                 else:

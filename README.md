@@ -1,10 +1,10 @@
 # Smart Compact for Antigravity
 
-**[简体中文](#简体中文) · [English](#english) · [v0.4.1](https://github.com/JerryGong1002/agy-smart-compact/releases/tag/v0.4.1) · [MIT](LICENSE)**
+**[简体中文](#简体中文) · [English](#english) · [v0.5.0](#development--开发) · [MIT](LICENSE)**
 
 Keep project constraints, decisions and unfinished work in view when Antigravity compacts a long conversation.
 
-[下载插件 · Download plugin ZIP](https://github.com/JerryGong1002/agy-smart-compact/releases/download/v0.4.1/agy-smart-compact-0.4.1.zip)　[SHA-256](https://github.com/JerryGong1002/agy-smart-compact/releases/download/v0.4.1/SHA256SUMS.txt)　[测试记录 · Evaluation](docs/evaluation.md)
+[构建安装包 · Build the ZIP](#development--开发)　[测试记录 · Evaluation](docs/evaluation.md)　[旧版 · Previous release](https://github.com/JerryGong1002/agy-smart-compact/releases/tag/v0.4.1)
 
 ## 简体中文
 
@@ -14,8 +14,8 @@ Smart Compact 是为 Antigravity 桌面端设计的社区插件。它在长对�
 
 ### 安装
 
-1. 确保 Antigravity 可以运行 `python`，且 Python 自带的 SQLite 支持 FTS5 和 trigram。已在 Windows 与 Python 3.14.4 上验证。
-2. 在 [Releases](https://github.com/JerryGong1002/agy-smart-compact/releases/latest) 下载 **`agy-smart-compact-0.4.1.zip`**。GitHub 自动生成的 `Source code` 压缩包供开发使用。
+1. 确保 Antigravity 可以运行 `python`，且 Python 自带的 SQLite 支持 FTS5 和 trigram。已在 Windows 与 Python 3.11、3.12、3.14 上验证。
+2. 在仓库根目录运行 `python -B -X utf8 scripts/release.py build dist/v0.5.0`，生成 **`dist/v0.5.0/agy-smart-compact-0.5.0.zip`**。也可直接使用同级的 `agy-smart-compact` 文件夹。
 3. 将 ZIP 解压到一个名为 `agy-smart-compact` 的新文件夹，确保 `plugin.json` 直接位于这个文件夹下。将整个文件夹放入下列位置之一。
 
 | 使用范围 | 安装后的清单路径 |
@@ -39,11 +39,24 @@ Smart Compact 是为 Antigravity 桌面端设计的社区插件。它在长对�
 
 用量取最近一次模型响应的输入与缓存读取之和。单次增长至少 80K 且总量达到 160K 时可提前准备。原生压缩由 Antigravity 控制，首答有时早于恢复消息。预注入会占用少量上下文，插件不会扩大模型窗口。
 
+当你先写 `待办：验证 JOB42`，再写 `已完成：验证 JOB42`，插件会更新任务状态。再次写相同待办即可重新打开。匹配需要明确的编号和相同的任务描述。如果同一编号还有一项“导出”，验证完成后导出仍保留在待办中。
+
+### 换窗口继续
+
+从 v0.5.0 起，同一项目里的普通新对话默认独立。需要交接时，在原对话中用第一行的写法发出一条消息。等该轮响应结束，再在相同工作区的新对话中用第二行开场。
+
+~~~text
+[SC:handoff atlas/review] 请交接本次审阅的约束、结论和待办。
+[SC:resume atlas/review] 继续审阅，先列出尚未完成的检查。
+~~~
+
+项目名和角色名区分大小写，每段以英文字母或数字开头，最多 64 个字符，可包含 `_`、`.` 和 `-`。交接在 30 分钟内可领取一次。并行任务请使用不同角色。若多个来源同名，可用 `[SC:resume 完整会话ID]` 指定来源。这个写法也适用于已经登记的高用量会话或检查点。子会话只恢复自身的上下文。
+
 ### 数据与隐私
 
 - 本地归档和导出分别位于 `~/.gemini/antigravity/smart-compact-store/` 与 `~/.gemini/antigravity/smart-compact-exports/`。归档可能包含对话、工具输出和附件文字。完整性校验不提供加密。
 - 模型可通过 `episodic_search` 和 `episodic_get_step` 查阅获授权的记录。注入与回取的内容会进入宿主模型上下文。请勿公开原始日志、导出的状态账本或访问凭证。
-- 高用量会话结束后，同一工作区在 30 分钟内新建的会话可能自动接收一次交接。需要隔离的任务请使用不同工作区。
+- 定向交接会把经校验的历史信息带入新会话。只有需要共享上下文时才使用交接标记。
 
 [English ↓](#english) · [从源码构建与测试](#development--开发)
 
@@ -55,8 +68,8 @@ For example, suppose you ask the model to preserve the original table, then chan
 
 ### Install
 
-1. Make sure Antigravity can run `python` with SQLite FTS5 and the trigram tokenizer. Tested on Windows with Python 3.14.4.
-2. Download **`agy-smart-compact-0.4.1.zip`** from [Releases](https://github.com/JerryGong1002/agy-smart-compact/releases/latest). The automatically generated `Source code` archives are for development.
+1. Make sure Antigravity can run `python` with SQLite FTS5 and the trigram tokenizer. Tested on Windows with Python 3.11, 3.12 and 3.14.
+2. From the repository root, run `python -B -X utf8 scripts/release.py build dist/v0.5.0`. Use **`dist/v0.5.0/agy-smart-compact-0.5.0.zip`** or the unpacked `agy-smart-compact` folder next to it.
 3. Extract the ZIP into a new folder named `agy-smart-compact`. Check that `plugin.json` sits directly inside it. Place the folder in one of these locations.
 
 | Scope | Final manifest path |
@@ -80,11 +93,24 @@ Continue chatting as usual. After compaction, try “List our active constraints
 
 Usage is the previous response’s input plus cache-read tokens. A jump of at least 80K to a total of 160K or more can trigger early preparation. Antigravity controls compaction. The first reply may precede recovery, which is why the plugin spends a small amount of context beforehand. The model’s context window stays the same size.
 
+Start with `TODO: verify JOB42`, then write `Completed: verify JOB42`. Repeating the original TODO reopens the task. The plugin matches an explicit ID and the same task description, so a separate request to export JOB42 remains open.
+
+### Continue in another window
+
+Starting with v0.5.0, ordinary new conversations in the same workspace stay independent. Send the first line in the original conversation. Once that turn finishes, use the second line as the first message in a fresh conversation in the same workspace.
+
+~~~text
+[SC:handoff atlas/review] Hand off the requirements, conclusions and open tasks.
+[SC:resume atlas/review] Continue the review. List the outstanding checks first.
+~~~
+
+Project and role names are case-sensitive. Each starts with an ASCII letter or digit and can contain up to 64 letters, digits, underscores, dots or hyphens. A handoff can be claimed once within 30 minutes. Use separate roles for parallel work. If two sources have the same name, use `[SC:resume FULL-CONVERSATION-ID]`. This also works for a registered high-usage session or checkpoint. Child conversations recover only their own context.
+
 ### Data and privacy
 
 - Archives and exports live in `~/.gemini/antigravity/smart-compact-store/` and `~/.gemini/antigravity/smart-compact-exports/`. Archives may contain messages, tool output and captured attachment text. Integrity checks do not encrypt the files.
 - The model can call `episodic_search` and `episodic_get_step` for authorized records. Injected and retrieved text enters the host model’s context. Keep transcripts, exported ledgers and access credentials private.
-- After a high-usage session ends, a new conversation in the same workspace within 30 minutes may receive a one-time handoff. Use separate workspaces for tasks that need isolation.
+- A directed handoff brings verified historical context into the destination conversation. Use a handoff marker only when you intend to share that context.
 
 ## Development / 开发
 
@@ -94,8 +120,8 @@ Run these commands from the repository root. Pick a fresh output directory. The 
 
 ~~~sh
 python -B -X utf8 -m unittest discover -s tests -v
-python -B -X utf8 scripts/release.py build dist/v0.4.1
-python -B -X utf8 scripts/benchmark_cycles.py --work-dir dist --plugin dist/v0.4.1/agy-smart-compact
+python -B -X utf8 scripts/release.py build dist/v0.5.0
+python -B -X utf8 scripts/benchmark_cycles.py --work-dir dist --plugin dist/v0.5.0/agy-smart-compact
 ~~~
 
 [Engine · 核心代码](smart_compact/) · [Plugin template · 插件模板](templates/plugins/agy-smart-compact/) · [Tests · 测试](tests/) · [Evaluation · 验证方法](docs/evaluation.md)

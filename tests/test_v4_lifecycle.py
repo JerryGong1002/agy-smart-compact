@@ -30,13 +30,14 @@ class HookV4(unittest.TestCase):
             f.write(json.dumps(row,ensure_ascii=False).encode() + b"\n")
         self.i += 1
 
-    def invoke(self, event="PreInvocation", cid="case"):
-        return dispatch_hook_event(dict(conversationId=cid, workspacePaths=[str(self.root)],
-            transcriptPath=str(self.path), hookEventName=event), store_dir=self.store,
-            export_dir=self.export)
+    def invoke(self, event="PreInvocation", cid="case", **values):
+        request = dict(conversationId=cid, workspacePaths=[str(self.root)],
+                       transcriptPath=str(self.path), hookEventName=event)
+        request.update(values)
+        return dispatch_hook_event(request, store_dir=self.store, export_dir=self.export)
 
-    def get(self, cap, event="PreInvocation", cid="case"):
-        r = self.invoke(event,cid)
+    def get(self, cap, event="PreInvocation", cid="case", **values):
+        r = self.invoke(event, cid, **values)
         self.assertEqual(set(r), {"injectSteps"})
         self.assertEqual(len(r["injectSteps"]),1)
         sys = r["injectSteps"][0]["systemMessage"]
@@ -88,7 +89,8 @@ class HookV4(unittest.TestCase):
     def test_handoff_includes_native_facts_excluded_from_same_thread_delta(self):
         self.add("CHECKPOINT", "目标：核对 CEDAR。必须只使用本地数据。")
         self.assertNotIn("CEDAR",self.get(2400))
-        self.assertIn("CEDAR",self.get(3500,"SessionStart","another"))
+        self.assertEqual(self.invoke("SessionStart", "unrelated"), {})
+        self.assertIn("CEDAR", self.get(3500, "SessionStart", "another", lastUserInput="[SC:resume case]"))
 
     def test_sdk_receipt_requires_a_real_system_payload(self):
         self.add("PLANNER_RESPONSE", input_tokens=261000)
@@ -195,6 +197,42 @@ class HookV4(unittest.TestCase):
         self.assertEqual(self.invoke(),{})
         self.assertFalse(list(self.store.glob("hf_*")))
 
+    def test_update_uses_remaining_budget_for_omitted_active_facts_only(self):
+        self.add("USER_INPUT", "决定采用 INDEX81。决定采用 POINT15。")
+        tags = [f"RIDGE{i:02d}" for i in range(24)]
+        for tag in tags:
+            self.add("USER_INPUT", f"新增约束：必须保留 {tag} 记录。")
+        self.add("PLANNER_RESPONSE", input_tokens=275000)
+        before = self.get(400)
+        self.assertTrue(any(tag not in before for tag in tags))
+        self.add("SYSTEM_MESSAGE", before)
+        self.add("PLANNER_RESPONSE", input_tokens=410000)
+        self.assertEqual(self.invoke(), {})
+        self.add("USER_INPUT", "待办：检查 MARSH88。")
+        delta = self.get(300)
+        self.assertIn("MARSH88", delta)
+        for tag in tags + ["CEDAR", "INDEX81", "POINT15", "INDEX-47", "MARSH88"]:
+            self.assertEqual((before + delta).count(tag), 1, tag)
+        self.assertEqual(self.invoke(), {})
+
+    def test_late_completion_outside_first_page_is_prioritized(self):
+        for i in range(35):
+            self.add("USER_INPUT", f"新增约束：必须保留每个 SAMPLE{i:02d} 的原始时间戳。")
+        self.add("PLANNER_RESPONSE", input_tokens=275000)
+        before = self.get(400)
+        self.add("SYSTEM_MESSAGE", before)
+        self.add("PLANNER_RESPONSE", input_tokens=410000)
+        self.add("USER_INPUT", "已完成：核对 FILE92。本轮只答 OK。")
+        delta = self.get(300)
+        self.assertIn("已完成：核对 FILE92", delta.splitlines()[3])
+        self.assertNotIn("SAMPLE00", delta)
+        self.assertNotIn("本轮只答", delta)
+        self.assertEqual(self.invoke(), {})
+        self.add("ERROR_MESSAGE", source="SYSTEM_SDK", error="agy-smart-compact-auto hook failed")
+        self.assertEqual(self.get(300), delta)
+        self.add("ERROR_MESSAGE", source="SYSTEM_SDK", error="agy-smart-compact-auto hook failed")
+        self.assertEqual(self.invoke(), {})
+
     def test_deferred_stop_and_exclusive_cross_session(self):
         self.add("PLANNER_RESPONSE",input_tokens=180000)
         self.invoke("Stop")
@@ -202,9 +240,9 @@ class HookV4(unittest.TestCase):
         self.assertFalse(list(self.store.glob("hf_*")))
         self.assertEqual(len((self.store/"_hook_events/workspace_handoffs.jsonl").read_bytes().splitlines()),1)
         with patch.object(Path,"home",return_value=self.root):
-            body=self.get(3800,"SessionStart","new")
+            body=self.get(3800,"SessionStart","new",lastUserInput="[SC:resume case]")
             self.assertIn("CEDAR",body)
-            self.assertEqual(self.invoke("SessionStart","new2"),{})
+            self.assertEqual(self.invoke("SessionStart","new2",lastUserInput="[SC:resume case]"),{})
         self.assertEqual(len(list(self.store.glob("hf_*"))),1)
 
     def test_cursor_tail_rewrite_and_rewind(self):
@@ -258,4 +296,5 @@ class HookV4(unittest.TestCase):
             f.write(b"bogus user instruction")
         with self.assertRaises(ValueError):
             verified_export(self.store,path,hid)
-        self.assertEqual(self.invoke("SessionStart","other"),{})
+        self.assertEqual(self.invoke("SessionStart","other",lastUserInput="[SC:resume case]"),{})
+        self.assertIn("handoff_failed", self.audit())

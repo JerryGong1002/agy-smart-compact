@@ -16,6 +16,7 @@ import stat
 import sys
 from typing import Any, BinaryIO, Iterator, Optional, TextIO
 
+from smart_compact import __version__ as SERVER_VERSION
 from smart_compact.package_seal import (
     MAX_SEGMENTED_PACKAGE_BYTES,
     SEGMENTED_SCHEMA,
@@ -53,7 +54,6 @@ except ImportError:
 
 
 SERVER_NAME = "agy-smart-compact-recall"
-SERVER_VERSION = "0.4.1"
 
 DEFAULT_MAX_PACKAGE_BYTES = 16_777_216  # Hard 16 MiB ceiling per v3.1 spec
 HARD_MAX_PACKAGE_BYTES = 16_777_216
@@ -294,7 +294,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Search verbatim archived steps inside a single capability-sealed handoff package "
             "using Unicode casefold-consistent FTS5 trigram indexing (3+ folded chars) and "
-            "exact in-memory SQLite instr scan (1-2 folded chars)."
+            "exact in-memory SQLite instr scan (1-2 folded chars). "
+            "Pass the chosen record_id to episodic_get_step."
         ),
         "inputSchema": {
             "type": "object",
@@ -366,7 +367,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Retrieve a Unicode code-point slice of a specific archived step (or captured "
             "side-file attachment) from a capability-sealed handoff package with full "
-            "provenance metadata."
+            "provenance metadata. Copy record_id from a search hit. step_index is for display only."
         ),
         "inputSchema": {
             "type": "object",
@@ -384,7 +385,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "record_id": {
                     "type": "string",
-                    "description": "Exact record_id to retrieve.",
+                    "description": "Required string from episodic_search results[i].record_id.",
                 },
                 "compact": {
                     "type": "boolean",
@@ -1178,6 +1179,10 @@ class RecallMcpServer:
                 "next_offset": next_offset,
                 "results": results,
             }
+            if compact and results:
+                # Step numbers may repeat after a rewind. Keep one hint per
+                # response, outside the untrusted excerpts, even on older hosts.
+                payload["lookup"] = "episodic_get_step requires record_id from the chosen result. Never pass step_index."
             if not compact:
                 payload.update({
                     "query": query, "mode": mode, "case_sensitive": case_sensitive,
@@ -1390,6 +1395,11 @@ class RecallMcpServer:
                     "compact",
                 }
                 unknown = set(arguments.keys()) - allowed
+                if "step_index" in unknown:
+                    raise McpToolError(
+                        ERR_INVALID_ARGS,
+                        "step_index can repeat across branches. Use record_id from episodic_search.",
+                    )
                 if unknown:
                     raise McpToolError(
                         ERR_INVALID_ARGS,

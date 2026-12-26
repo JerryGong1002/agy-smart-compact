@@ -371,6 +371,14 @@ def _records_compatible(
     omitted_map: dict[str, int] = {}
 
     all_keys = (set(c_obj.keys()) | set(f_obj.keys())) - {"truncated_fields"}
+    # Current agy adds this identifier only to the full copy of some model
+    # responses and checkpoints. Two present IDs must still agree. The graph
+    # below rejects non-unique matches even if the payloads are identical.
+    if ("response_id" not in c_obj and "response_id" not in trunc_set
+            and isinstance(f_obj.get("response_id"), str) and f_obj["response_id"]
+            and (c_obj.get("type"), c_obj.get("source")) in (
+                ("PLANNER_RESPONSE", "MODEL"), ("CHECKPOINT", "SYSTEM"))):
+        all_keys.discard("response_id")
     for key in all_keys:
         cv = c_obj.get(key)
         fv = f_obj.get(key)
@@ -607,7 +615,7 @@ def _pass2_reconstruct_branches(candidates: list[_MergedCandidate]) -> list[_Mer
 
 
 def _has_upstream_truncation(text: str) -> bool:
-    if not text:
+    if not text or "<truncated" not in text:
         return False
     return _UPSTREAM_TRUNC_RE.search(text) is not None
 
@@ -1031,6 +1039,37 @@ def _open_convention_side_file_once(
     return head_txt, tail_txt, base_att, norm_p
 
 
+def _preparation_rows(ordered: list[_MergedCandidate]):
+    """Only materialize the evidence that prepared_state can consume.
+
+    Pairing and branch reconstruction run first, on *all* original rows.
+    Retain checkpoint boundaries and the same observation pool as the
+    planner-call matcher, with original seq_no and step references intact.
+    """
+    remaining = 0
+    for seq, cand in enumerate(ordered):
+        if cand.branch_state not in ("ACTIVE", "INHERITED_PREFIX"):
+            continue
+        obj = cand.primary_obj
+        kind = obj.get("type")
+        calls = obj.get("tool_calls")
+        boundary = obj.get("source") == "USER_EXPLICIT" or kind in (
+            "USER_INPUT", "PLANNER_RESPONSE", "CHECKPOINT"
+        )
+        if boundary:
+            remaining = 0
+        observation = not boundary and kind not in (
+            "CONVERSATION_HISTORY", "KNOWLEDGE_ARTIFACTS", "SYSTEM_MESSAGE"
+        )
+        if observation and remaining:
+            remaining -= 1
+        elif not boundary and not calls:
+            continue
+        if isinstance(calls, list):
+            remaining = max(remaining, len(calls))
+        yield seq, cand
+
+
 def parse_session_logs(
     compact_path: Path,
     full_path: Optional[Path] = None,
@@ -1041,8 +1080,11 @@ def parse_session_logs(
     *,
     verified_prefix: Optional[list[ArchivedRecord]] = None,
     capture_attachments: bool = True,
+    preparation_only: bool = False,
 ) -> list[ArchivedRecord]:
-    """Parse Antigravity session transcript logs using the two-pass pairing and branch engine."""
+    """Parse both host streams. Preparation subsets are never suitable for sealing."""
+    if preparation_only and (capture_attachments or include_thinking or verified_prefix is not None):
+        raise ValueError("A preparation must be an inline-only view of the current logs")
     compact_p = Path(compact_path)
     full_p = Path(full_path) if full_path is not None else None
 
@@ -1117,7 +1159,8 @@ def parse_session_logs(
     # Side files can change independently and are always recaptured when sealing.
     cached = {(r.provenance.get("compact_sha256"), r.provenance.get("full_sha256"),
                r.pairing_state): r for r in (verified_prefix or ()) if not include_thinking}
-    for seq_no, cand in enumerate(ordered):
+    rows = _preparation_rows(ordered) if preparation_only else enumerate(ordered)
+    for seq_no, cand in rows:
         obj = cand.primary_obj
         step_idx = _extract_step_index(obj)
         raw_content = str(obj.get("content") or "")

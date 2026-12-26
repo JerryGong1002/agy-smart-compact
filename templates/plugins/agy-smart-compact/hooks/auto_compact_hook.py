@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
-from typing import Optional, Sequence
+from collections.abc import Sequence
 
 
 def _locate_plugin_root() -> Path:
@@ -31,7 +31,7 @@ def _ensure_engine_on_sys_path(plugin_root: Path) -> None:
             return
 
 
-def _read_configured_store_dir(plugin_root: Path) -> Optional[str]:
+def _read_configured_store_dir(plugin_root: Path) -> str | None:
     mcp_cfg_path = plugin_root / "mcp_config.json"
     if not mcp_cfg_path.is_file():
         return None
@@ -60,7 +60,7 @@ def _read_configured_store_dir(plugin_root: Path) -> Optional[str]:
     return None
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     plugin_root = _locate_plugin_root()
     _ensure_engine_on_sys_path(plugin_root)
     from smart_compact.auto_hook import main as hook_main

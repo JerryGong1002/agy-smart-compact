@@ -479,8 +479,10 @@ class TestGate5McpE2EAndBenchmark(TestCase):
         # 1. Same-Conversation In-Place CHECKPOINT Upgrade (synthetic transcript with CHECKPOINT at L14)
         logs = paired_logs()
         compact_log = logs / "transcript.jsonl"
+        source_id = logs.parents[1].name
+        request = f"[SC:resume {source_id}] continue"
         payload_ckpt = {
-            "conversationId": "conv-test-in-session",
+            "conversationId": source_id,
             "workspacePaths": [str(ws_dir)],
             "transcriptPath": str(compact_log),
             "hookEventName": "PreInvocation",
@@ -498,23 +500,29 @@ class TestGate5McpE2EAndBenchmark(TestCase):
         res_ckpt_2 = _invoke_hook("PreInvocation", payload_ckpt)
         self.assertEqual(res_ckpt_2, {})
 
-        # 2. Cross-Session Automatic Handoff on SessionStart in the same non-empty workspace
-        # Empty workspace must NOT auto-claim
+        # 2. Explicit handoff. Neither a blank workspace nor a bystander
+        # window in the right workspace can claim it.
         res_empty_ws = _invoke_hook(
             "SessionStart",
             {
                 "conversationId": "conv-new-unscoped",
+                "lastUserInput": request,
                 "workspacePaths": [],
                 "hookEventName": "SessionStart",
             },
         )
         self.assertEqual(res_empty_ws, {})
+        self.assertEqual(_invoke_hook("SessionStart", {
+            "conversationId": "conv-bystander", "workspacePaths": [str(ws_dir)],
+            "lastUserInput": "Start a separate review",
+        }), {})
 
         # Matching workspace claims the handoff once
         res_start_1 = _invoke_hook(
             "SessionStart",
             {
                 "conversationId": "conv-new-target-1",
+                "lastUserInput": request,
                 "workspacePaths": [str(ws_dir)],
                 "hookEventName": "SessionStart",
             },
@@ -530,6 +538,7 @@ class TestGate5McpE2EAndBenchmark(TestCase):
             "SessionStart",
             {
                 "conversationId": "conv-new-target-2",
+                "lastUserInput": request,
                 "workspacePaths": [str(ws_dir)],
                 "hookEventName": "SessionStart",
             },

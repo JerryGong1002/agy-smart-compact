@@ -1,11 +1,12 @@
 {
   "name": "agy-smart-compact",
   "displayName": "AGY Smart Compact",
-  "version": "0.4.1",
-  "description": "Smart Compact 4.0: automatic in-session continuity, verified handoffs and local evidence recall.",
+  "logo": "assets/logo.svg",
+  "version": "0.5.0",
+  "description": "Keep active decisions and tasks through compaction, resume a named handoff and retrieve local evidence.",
   "suggestedPrompts": [
-    "Package a session transcript into a capability-sealed STATE_LEDGER handoff",
-    "Search archived session evidence with episodic_search using the attached STATE_LEDGER",
-    "Retrieve verbatim step text from an archived handoff package with episodic_get_step"
+    "List the current goal, constraints, decisions, completed tasks and open tasks.",
+    "Use Smart Compact to find the last change I made to the plan. Quote the original instruction and omit credentials.",
+    "Explain how to hand this task to another conversation in the same workspace."
   ]
 }

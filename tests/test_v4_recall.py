@@ -72,6 +72,23 @@ class TestV4Recall(TestCase):
             self.assertEqual(bad["structuredContent"]["error_code"], "INVALID_ARGS")
         self.assertTrue(self.call("episodic_get_step", compact="true", record_id=rec.record_id)["isError"])
 
+    def test_search_points_to_record_id_and_rejects_ambiguous_step_number(self):
+        rec = _make_archived_record(self.hid, 0, "archived text")
+        self.publish([rec])
+        result = self.call("episodic_search", compact=True, query="archived")
+        data = json.loads(result["content"][0]["text"])
+        self.assertIn("record_id", data["lookup"])
+        hit = data["results"][0]
+        for extra in ({}, {"record_id": hit["record_id"]}):
+            bad = self.call("episodic_get_step", step_index=hit["step_index"], **extra)
+            self.assertTrue(bad["isError"])
+            self.assertIn("record_id", bad["content"][0]["text"])
+            self.assertNotIn("archived text", bad["content"][0]["text"])
+        good = self.call("episodic_get_step", compact=True, record_id=hit["record_id"])
+        self.assertIn("archived text", good["content"][0]["text"])
+        empty = self.call("episodic_search", compact=True, query="absent")
+        self.assertNotIn("lookup", json.loads(empty["content"][0]["text"]))
+
     def test_scoped_attachment_search_and_exact_unicode_span(self):
         text = "prefix_Straße_ignored 🦉 ß 中文 Straße suffix"
         row = _make_archived_record(

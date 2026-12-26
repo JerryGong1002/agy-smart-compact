@@ -14,7 +14,7 @@ def _is_subpath_or_equal(candidate: Path, parent: Path) -> bool:
 def _is_global_config_path(target_path: Path) -> bool:
     resolved = target_path.resolve()
     home_cfg = (Path.home() / ".gemini" / "config").resolve()
-    if _is_subpath_or_equal(resolved, home_cfg):
+    if resolved.is_relative_to(home_cfg):
         return True
     posix_lower = resolved.as_posix().lower()
     return posix_lower.endswith("/.gemini/config") or "/.gemini/config/" in posix_lower
