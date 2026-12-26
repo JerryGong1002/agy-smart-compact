@@ -1,10 +1,10 @@
 # Smart Compact for Antigravity
 
-**[简体中文](#简体中文) · [English](#english) · [v0.5.0](#development--开发) · [MIT](LICENSE)**
+**[简体中文](#简体中文) · [English](#english) · [v0.5.0](https://github.com/JerryGong1002/agy-smart-compact/releases/tag/v0.5.0) · [MIT](LICENSE)**
 
 Keep project constraints, decisions and unfinished work in view when Antigravity compacts a long conversation.
 
-[构建安装包 · Build the ZIP](#development--开发)　[测试记录 · Evaluation](docs/evaluation.md)　[旧版 · Previous release](https://github.com/JerryGong1002/agy-smart-compact/releases/tag/v0.4.1)
+[下载插件 · Download ZIP](https://github.com/JerryGong1002/agy-smart-compact/releases/download/v0.5.0/agy-smart-compact-0.5.0.zip)　[SHA-256](https://github.com/JerryGong1002/agy-smart-compact/releases/download/v0.5.0/SHA256SUMS.txt)　[测试记录 · Evaluation](docs/evaluation.md)　[源码构建 · Build](#development--开发)
 
 ## 简体中文
 
@@ -15,7 +15,7 @@ Smart Compact 是为 Antigravity 桌面端设计的社区插件。它在长对�
 ### 安装
 
 1. 确保 Antigravity 可以运行 `python`，且 Python 自带的 SQLite 支持 FTS5 和 trigram。已在 Windows 与 Python 3.11、3.12、3.14 上验证。
-2. 在仓库根目录运行 `python -B -X utf8 scripts/release.py build dist/v0.5.0`，生成 **`dist/v0.5.0/agy-smart-compact-0.5.0.zip`**。也可直接使用同级的 `agy-smart-compact` 文件夹。
+2. 下载 [agy-smart-compact-0.5.0.zip](https://github.com/JerryGong1002/agy-smart-compact/releases/download/v0.5.0/agy-smart-compact-0.5.0.zip)，或按[开发说明](#development--开发)从源码构建。GitHub 自动生成的 `Source code` 压缩包供开发使用。
 3. 将 ZIP 解压到一个名为 `agy-smart-compact` 的新文件夹，确保 `plugin.json` 直接位于这个文件夹下。将整个文件夹放入下列位置之一。
 
 | 使用范围 | 安装后的清单路径 |
@@ -40,6 +40,8 @@ Smart Compact 是为 Antigravity 桌面端设计的社区插件。它在长对�
 用量取最近一次模型响应的输入与缓存读取之和。单次增长至少 80K 且总量达到 160K 时可提前准备。原生压缩由 Antigravity 控制，首答有时早于恢复消息。预注入会占用少量上下文，插件不会扩大模型窗口。
 
 当你先写 `待办：验证 JOB42`，再写 `已完成：验证 JOB42`，插件会更新任务状态。再次写相同待办即可重新打开。匹配需要明确的编号和相同的任务描述。如果同一编号还有一项“导出”，验证完成后导出仍保留在待办中。
+
+多次修改同一字段后，可以问“请查档，对照我最早和最近提到‘部署区域’的两条原话”。`episodic_search` 的 `selection="first_user"` 和 `selection="last_user"` 按归档顺序各选一条匹配的用户消息，默认只看当前分支及继承记录。用 `compact=true` 精简结果，再将命中的 `record_id` 传给 `episodic_get_step` 核对原文。一次提及可能只是提问，需要结合原文判断是否更改了决定。
 
 ### 换窗口继续
 
@@ -69,7 +71,7 @@ For example, suppose you ask the model to preserve the original table, then chan
 ### Install
 
 1. Make sure Antigravity can run `python` with SQLite FTS5 and the trigram tokenizer. Tested on Windows with Python 3.11, 3.12 and 3.14.
-2. From the repository root, run `python -B -X utf8 scripts/release.py build dist/v0.5.0`. Use **`dist/v0.5.0/agy-smart-compact-0.5.0.zip`** or the unpacked `agy-smart-compact` folder next to it.
+2. Download [agy-smart-compact-0.5.0.zip](https://github.com/JerryGong1002/agy-smart-compact/releases/download/v0.5.0/agy-smart-compact-0.5.0.zip) or [build the plugin from source](#development--开发). GitHub's automatic `Source code` archives are for development.
 3. Extract the ZIP into a new folder named `agy-smart-compact`. Check that `plugin.json` sits directly inside it. Place the folder in one of these locations.
 
 | Scope | Final manifest path |
@@ -94,6 +96,8 @@ Continue chatting as usual. After compaction, try “List our active constraints
 Usage is the previous response’s input plus cache-read tokens. A jump of at least 80K to a total of 160K or more can trigger early preparation. Antigravity controls compaction. The first reply may precede recovery, which is why the plugin spends a small amount of context beforehand. The model’s context window stays the same size.
 
 Start with `TODO: verify JOB42`, then write `Completed: verify JOB42`. Repeating the original TODO reopens the task. The plugin matches an explicit ID and the same task description, so a separate request to export JOB42 remains open.
+
+If a field changed several times, try “Compare the first and last messages where I mentioned the deployment region.” In `episodic_search`, `selection="first_user"` and `selection="last_user"` each select one matching user message in archive order. By default the search covers the active branch and its inherited history. Use `compact=true`, then pass the selected `record_id` to `episodic_get_step` to verify the wording. A mention may be a question, so check the original text before treating it as a decision.
 
 ### Continue in another window
 
